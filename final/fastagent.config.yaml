@@ -1,0 +1,51 @@
+# fast-agent-mcp configuration. The client sets runtime paths before loading this file.
+default_model: ${CRYPTOGUARD_MODEL:openai.gpt-4.1-mini}
+
+# Provider selection is controlled by CRYPTOGUARD_MODEL. Keys are read from the
+# environment; no credential is stored in this configuration file.
+openai:
+  api_key: ${OPENAI_API_KEY:}
+anthropic:
+  api_key: ${ANTHROPIC_API_KEY:}
+google:
+  api_key: ${GOOGLE_API_KEY:}
+openrouter:
+  api_key: ${OPENROUTER_API_KEY:}
+generic:
+  api_key: ${CRYPTOGUARD_LLM_API_KEY:}
+  base_url: ${CRYPTOGUARD_LLM_BASE_URL:}
+
+skills:
+  directories:
+    - ${CRYPTOGUARD_SKILLS_DIRECTORY}
+
+mcp:
+  servers:
+    credential_server:
+      transport: stdio
+      command: ${CRYPTOGUARD_PYTHON:python}
+      args: ["-m", "credential_server"]
+      cwd: ${CRYPTOGUARD_PROJECT_ROOT:.}
+      env:
+        CRYPTOGUARD_AUTHORIZED_DIRECTORY: ${CRYPTOGUARD_AUTHORIZED_DIRECTORY}
+    crypto_server:
+      transport: stdio
+      command: ${CRYPTOGUARD_PYTHON:python}
+      args: ["-m", "crypto_server"]
+      cwd: ${CRYPTOGUARD_PROJECT_ROOT:.}
+      env:
+        CRYPTOGUARD_AUTHORIZED_DIRECTORY: ${CRYPTOGUARD_AUTHORIZED_DIRECTORY}
+    quantum_server:
+      transport: stdio
+      command: ${CRYPTOGUARD_PYTHON:python}
+      args: ["-m", "quantum_server"]
+      cwd: ${CRYPTOGUARD_PROJECT_ROOT:.}
+      env:
+        CRYPTOGUARD_AUTHORIZED_DIRECTORY: ${CRYPTOGUARD_AUTHORIZED_DIRECTORY}
+    vulnerability_server:
+      transport: stdio
+      command: ${CRYPTOGUARD_PYTHON:python}
+      args: ["-m", "vulnerability_server"]
+      cwd: ${CRYPTOGUARD_PROJECT_ROOT:.}
+      env:
+        CRYPTOGUARD_AUTHORIZED_DIRECTORY: ${CRYPTOGUARD_AUTHORIZED_DIRECTORY}
