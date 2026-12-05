@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import ast
-import os
 import re
-import stat
-from pathlib import Path
 from typing import TypedDict
 
 from fastmcp import FastMCP
@@ -16,10 +13,11 @@ from credential_server import (
     MAX_FILE_SIZE,
     MAX_FILES_SCANNED,
     MAX_FINDINGS,
-    SKIP_DIRECTORY_NAMES,
-    _is_symlink_or_junction,
-    _resolve_authorized_directory,
-    _resolve_scan_directory,
+)
+from python_source import (
+    import_aliases,
+    iter_authorized_python_sources,
+    resolve_imported_name,
 )
 
 SENSITIVE_WORDS = {
@@ -137,19 +135,7 @@ class CryptoVisitor(ast.NodeVisitor):
 
     def scan(self, tree: ast.AST) -> list[Finding]:
         """Collect imports first so aliases are resolved during AST traversal."""
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    local_name = alias.asname or alias.name.split(".")[0]
-                    self._module_aliases[local_name] = (
-                        alias.name if alias.asname else alias.name.split(".")[0]
-                    )
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                for alias in node.names:
-                    if alias.name != "*":
-                        self._symbol_aliases[alias.asname or alias.name] = (
-                            f"{node.module}.{alias.name}"
-                        )
+        self._module_aliases, self._symbol_aliases = import_aliases(tree)
         self.visit(tree)
         return self.findings
 
@@ -158,14 +144,7 @@ class CryptoVisitor(ast.NodeVisitor):
             super().visit(node)
 
     def _resolve(self, node: ast.AST) -> str:
-        if isinstance(node, ast.Name):
-            return self._symbol_aliases.get(
-                node.id,
-                self._module_aliases.get(node.id, node.id),
-            )
-        if isinstance(node, ast.Attribute):
-            return f"{self._resolve(node.value)}.{node.attr}"
-        return ""
+        return resolve_imported_name(node, self._module_aliases, self._symbol_aliases)
 
     def _add(self, vulnerability_type: str, line_number: int, confidence: str) -> None:
         key = (line_number, vulnerability_type)
@@ -432,103 +411,40 @@ def audit_project(project_directory: str) -> AuditResult:
     }
 
     try:
-        authorized_root = _resolve_authorized_directory()
-        scan_directory = _resolve_scan_directory(project_directory, authorized_root)
+        sources = iter_authorized_python_sources(
+            project_directory,
+            result["skipped_files"],
+            max_files=MAX_FILES_SCANNED,
+            max_file_size=MAX_FILE_SIZE,
+        )
+        for filename, tree in sources:
+            remaining = MAX_FINDINGS - len(result["findings"])
+            visitor = CryptoVisitor(filename, remaining)
+            try:
+                result["findings"].extend(visitor.scan(tree))
+            except RecursionError:
+                result["skipped_files"].append(
+                    {
+                        "filename": filename,
+                        "reason": "Python syntax tree is too deeply nested to audit.",
+                    }
+                )
+                continue
+            if len(result["findings"]) >= MAX_FINDINGS:
+                result["skipped_files"].append(
+                    {
+                        "filename": filename,
+                        "reason": "Finding limit reached; remaining files were not scanned.",
+                    }
+                )
+                sources.close()
+                break
     except ValueError as exc:
         result["status"] = "error"
         result["error"] = str(exc)
         return result
 
-    def record_skip(path: Path, reason: str) -> None:
-        try:
-            filename = path.relative_to(authorized_root).as_posix()
-        except ValueError:
-            filename = "."
-        result["skipped_files"].append({"filename": filename, "reason": reason})
-
-    pending_directories = [scan_directory]
-    files_scanned = 0
-    limit_reached = False
-
-    while pending_directories and not limit_reached:
-        directory = pending_directories.pop()
-        try:
-            if _is_symlink_or_junction(directory):
-                record_skip(directory, "Symbolic links and junctions are not scanned.")
-                continue
-            directory.resolve(strict=True).relative_to(authorized_root)
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    path = Path(entry.path)
-                    try:
-                        if _is_symlink_or_junction(path):
-                            record_skip(path, "Symbolic links and junctions are not scanned.")
-                            continue
-                        if entry.is_dir(follow_symlinks=False):
-                            if entry.name.lower() not in SKIP_DIRECTORY_NAMES:
-                                pending_directories.append(path)
-                            continue
-                        if not entry.is_file(follow_symlinks=False) or path.suffix.lower() != ".py":
-                            continue
-                        if files_scanned >= MAX_FILES_SCANNED:
-                            record_skip(path, "Python file scan limit reached.")
-                            limit_reached = True
-                            break
-                        files_scanned += 1
-
-                        if _is_symlink_or_junction(path):
-                            record_skip(path, "Symbolic links and junctions are not scanned.")
-                            continue
-                        resolved_path = path.resolve(strict=True)
-                        resolved_path.relative_to(authorized_root)
-                        file_stat = resolved_path.stat()
-                        if not stat.S_ISREG(file_stat.st_mode):
-                            record_skip(path, "Non-regular files are not scanned.")
-                            continue
-                        if file_stat.st_size > MAX_FILE_SIZE:
-                            record_skip(path, f"File exceeds the {MAX_FILE_SIZE}-byte size limit.")
-                            continue
-                        with resolved_path.open("rb") as source_file:
-                            contents = source_file.read(MAX_FILE_SIZE + 1)
-                        if len(contents) > MAX_FILE_SIZE or b"\x00" in contents:
-                            reason = (
-                                f"File exceeds the {MAX_FILE_SIZE}-byte size limit."
-                                if len(contents) > MAX_FILE_SIZE
-                                else "Binary files are not scanned."
-                            )
-                            record_skip(path, reason)
-                            continue
-                        try:
-                            source = contents.decode("utf-8-sig")
-                            tree = ast.parse(source, filename=path.name)
-                        except (UnicodeDecodeError, SyntaxError, RecursionError):
-                            record_skip(path, "Python source could not be decoded or parsed.")
-                            continue
-
-                        relative_name = resolved_path.relative_to(authorized_root).as_posix()
-                        remaining = MAX_FINDINGS - len(result["findings"])
-                        visitor = CryptoVisitor(relative_name, remaining)
-                        try:
-                            result["findings"].extend(visitor.scan(tree))
-                        except RecursionError:
-                            record_skip(path, "Python syntax tree is too deeply nested to audit.")
-                            continue
-                        if len(result["findings"]) >= MAX_FINDINGS:
-                            record_skip(
-                                path,
-                                "Finding limit reached; remaining files were not scanned.",
-                            )
-                            limit_reached = True
-                            break
-                    except (OSError, RuntimeError, ValueError):
-                        record_skip(
-                            path,
-                            "File is inaccessible or outside the authorized directory.",
-                        )
-        except (OSError, RuntimeError, ValueError):
-            record_skip(directory, "Directory is inaccessible or outside the authorized directory.")
-
-    if result["skipped_files"] or limit_reached:
+    if result["skipped_files"]:
         result["status"] = "partial"
     return result
 
