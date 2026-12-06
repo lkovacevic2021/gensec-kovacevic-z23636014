@@ -125,9 +125,12 @@ def _confirm(
     return answer.strip().casefold() in {"y", "yes"}
 
 
-async def _interactive_session(client: FastAgent) -> None:
+async def _interactive_session(client: FastAgent, message: str | None = None) -> None:
     async with client.run() as agent_app:
-        await agent_app.interactive(agent_name=AGENT_NAME)
+        if message is None:
+            await agent_app.interactive(agent_name=AGENT_NAME)
+        else:
+            print(await agent_app.send(message, agent_name=AGENT_NAME))
 
 
 def _argument_parser() -> argparse.ArgumentParser:
@@ -145,6 +148,26 @@ def _argument_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Explicitly consent to sending public package names and exact versions to OSV.",
     )
+    parser.add_argument(
+        "--allow-llm",
+        action="store_true",
+        help="Explicitly consent to sending prompts and structured tool results to the LLM.",
+    )
+    parser.add_argument(
+        "--confirm-authorized",
+        action="store_true",
+        help="Confirm authorization non-interactively (for an already-confirmed local UI).",
+    )
+    message_group = parser.add_mutually_exclusive_group()
+    message_group.add_argument(
+        "--message",
+        help="Run one authorized prompt instead of opening the interactive loop.",
+    )
+    message_group.add_argument(
+        "--message-stdin",
+        action="store_true",
+        help="Read one prompt from stdin (avoids placing prompt text in process arguments).",
+    )
     return parser
 
 
@@ -152,22 +175,49 @@ def main(argv: list[str] | None = None) -> int:
     """Validate consent and scope, then launch the interactive fast-agent client."""
     load_dotenv(PROJECT_ROOT / ".env")
     args = _argument_parser().parse_args(argv)
+    one_shot = args.message is not None or args.message_stdin
+    if one_shot and not args.allow_llm:
+        print(
+            "CryptoGuard AI: one-shot prompts require explicit --allow-llm consent.",
+            file=sys.stderr,
+        )
+        return 2
+    if one_shot and not args.confirm_authorized:
+        print(
+            "CryptoGuard AI: one-shot prompts require explicit --confirm-authorized.",
+            file=sys.stderr,
+        )
+        return 2
+    message = sys.stdin.read() if args.message_stdin else args.message
+    if message is not None and not message.strip():
+        print("CryptoGuard AI: the one-shot prompt cannot be empty.", file=sys.stderr)
+        return 2
     try:
         root = authorized_directory(args.authorized_directory)
     except ValueError as exc:
         print(f"CryptoGuard AI: {exc}", file=sys.stderr)
         return 2
 
-    if not _confirm(
+    if not args.confirm_authorized and not _confirm(
         f"Confirm you are authorized to scan {root}? [y/N]: "
     ):
         print("Authorization was not confirmed; no audit tools were started.")
         return 2
 
-    osv_consent = args.allow_osv or _confirm(
-        "Allow public package names and exact versions to be sent to OSV "
-        "for this session? [y/N]: "
-    )
+    if message is None:
+        llm_consent = args.allow_llm or _confirm(
+            "Allow your prompts and structured, redacted audit results to be sent "
+            "to the configured LLM provider for this session? [y/N]: "
+        )
+        if not llm_consent:
+            print("LLM consent was not granted; no AI request was sent.")
+            return 2
+        osv_consent = args.allow_osv or _confirm(
+            "Allow public package names and exact versions to be sent to OSV "
+            "for this session? [y/N]: "
+        )
+    else:
+        osv_consent = args.allow_osv
     model_spec = (
         os.environ.get("CRYPTOGUARD_MODEL", "").strip()
         or os.environ.get("FAST_AGENT_MODEL", "").strip()
@@ -189,11 +239,12 @@ def main(argv: list[str] | None = None) -> int:
             "CryptoGuard AI",
             config_path=str(CONFIG_PATH),
             parse_cli_args=False,
+            quiet=message is not None,
             skills_directory=str(SKILLS_PATH),
             workspace=str(PROJECT_ROOT),
         )
         register_agent(client, osv_consent=osv_consent)
-        asyncio.run(_interactive_session(client))
+        asyncio.run(_interactive_session(client, message))
     except KeyboardInterrupt:
         print("\nCryptoGuard AI session cancelled.")
         return 130

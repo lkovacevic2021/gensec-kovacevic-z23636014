@@ -1,0 +1,4 @@
+# Demonstration pins only. Do not install these intentionally vulnerable versions.
+requests==2.19.1  # CVE-2018-18074; fixed in 2.20.0
+urllib3==1.24.1  # CVE-2019-11324; fixed in 1.24.2
+PyYAML==5.3.1  # CVE-2020-14343; fixed in 5.4

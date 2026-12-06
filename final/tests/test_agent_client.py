@@ -108,6 +108,25 @@ def test_missing_provider_key_has_actionable_error() -> None:
     ) is None
 
 
+def test_one_shot_cli_requires_consent_before_reading_stdin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    authorized = tmp_path / "authorized"
+    authorized.mkdir()
+
+    class UnreadableStdin:
+        def read(self) -> str:
+            pytest.fail("The client must reject missing consent before reading stdin.")
+
+    monkeypatch.setattr(agent_client, "load_dotenv", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_client.sys, "stdin", UnreadableStdin())
+
+    base_arguments = ["--authorized-directory", str(authorized), "--message-stdin"]
+    assert agent_client.main(base_arguments) == 2
+    assert agent_client.main(base_arguments + ["--allow-llm"]) == 2
+
+
 def test_authorized_directory_must_exist_and_be_a_directory(tmp_path: Path) -> None:
     authorized = tmp_path / "project"
     authorized.mkdir()
