@@ -1,7 +1,6 @@
 """Tests for the CryptoGuard AI Streamlit dashboard's security boundaries."""
 
 import json
-import os
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,8 +19,16 @@ def test_redacts_sensitive_values_and_fields_from_results() -> None:
                 {
                     "credential_type": "password",
                     "redacted_value": "raw-secret-value",
+                    "api_key": "synthetic-api-key",
+                    "password": "synthetic-password-field",
+                    "access_token": "synthetic-access-token-field",
+                    "private_key_pem": "synthetic-private-key",
+                    "providerApiTokenValue": "synthetic-provider-token",
                     "recommendation": 'Rotate password = "synthetic-password-value".',
                     "explanation": "Bearer synthetic-access-token",
+                    "token_type": "Bearer",
+                    "severity": "high",
+                    "line_number": 12,
                 }
             ]
         }
@@ -29,9 +36,26 @@ def test_redacts_sensitive_values_and_fields_from_results() -> None:
 
     encoded = json.dumps(result)
     assert "raw-secret-value" not in encoded
+    assert "synthetic-api-key" not in encoded
+    assert "synthetic-password-field" not in encoded
+    assert "synthetic-access-token-field" not in encoded
+    assert "synthetic-private-key" not in encoded
+    assert "synthetic-provider-token" not in encoded
     assert "synthetic-password-value" not in encoded
     assert "synthetic-access-token" not in encoded
-    assert "redacted_value" not in encoded
+    finding = result["findings"][0]
+    assert not {
+        "redacted_value",
+        "api_key",
+        "password",
+        "access_token",
+        "private_key_pem",
+        "providerApiTokenValue",
+    }.intersection(finding)
+    assert finding["credential_type"] == "password"
+    assert finding["token_type"] == "Bearer"
+    assert finding["severity"] == "high"
+    assert finding["line_number"] == 12
     assert "[REDACTED]" in encoded
 
 
@@ -272,6 +296,10 @@ def test_ai_request_requires_consent_scrubs_prompt_and_uses_stdin(
                 {
                     "credential_type": "password",
                     "redacted_value": "must-not-send",
+                    "api_key": "llm-api-key-value",
+                    "password": "llm-password-value",
+                    "access_token": "llm-access-token-value",
+                    "private_key": "llm-private-key-value",
                     "recommendation": "Rotate password=local-finding-secret.",
                 }
             ],
@@ -302,6 +330,11 @@ def test_ai_request_requires_consent_scrubs_prompt_and_uses_stdin(
     assert "password=[REDACTED]" in response
     assert "prompt-secret-value" not in captured["input"]
     assert "must-not-send" not in captured["input"]
+    assert "llm-api-key-value" not in captured["input"]
+    assert "llm-password-value" not in captured["input"]
+    assert "llm-access-token-value" not in captured["input"]
+    assert "llm-private-key-value" not in captured["input"]
+    assert '"credential_type": "password"' in captured["input"]
     assert "local-finding-secret" not in captured["input"]
     assert str(root) not in captured["input"]
     assert captured["command"][-2:] == ["--message-stdin", "--allow-osv"]
@@ -361,6 +394,10 @@ def test_report_exports_are_redacted_and_do_not_include_project_path(
                     "credential_type": "password",
                     "severity": "high",
                     "redacted_value": "report-secret",
+                    "api_key": "report-api-key-value",
+                    "password": "report-password-value",
+                    "access_token": "report-access-token-value",
+                    "private_key": "report-private-key-value",
                     "recommendation": "Rotate password=report-secret.",
                 }
             ],
@@ -372,6 +409,23 @@ def test_report_exports_are_redacted_and_do_not_include_project_path(
 
     assert str(root) not in json_report + markdown_report
     assert "report-secret" not in json_report + markdown_report
+    for secret in (
+        "report-api-key-value",
+        "report-password-value",
+        "report-access-token-value",
+        "report-private-key-value",
+    ):
+        assert secret not in json_report
+    report_finding = json.loads(json_report)["audits"]["credentials"]["findings"][0]
+    assert not {
+        "api_key",
+        "password",
+        "access_token",
+        "private_key",
+        "redacted_value",
+    }.intersection(report_finding)
+    assert report_finding["credential_type"] == "password"
+    assert report_finding["severity"] == "high"
     assert "settings.py:10" in markdown_report
     assert "Current security findings" in markdown_report
     assert "Future quantum migration risks" in markdown_report

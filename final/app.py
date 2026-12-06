@@ -63,11 +63,65 @@ QUANTUM_FINDING_CATEGORIES = {
     category for _title, category in QUANTUM_FINDING_GROUPS if category != "other"
 }
 SENSITIVE_RESULT_FIELDS = {
-    "credential_value",
-    "matched_value",
-    "raw_value",
-    "redacted_value",
-    "secret_value",
+    "credentialvalue",
+    "matchedvalue",
+    "rawvalue",
+    "redactedvalue",
+    "secretvalue",
+    "apikey",
+    "accesskey",
+    "pass",
+    "password",
+    "passwd",
+    "passphrase",
+    "pwd",
+    "token",
+    "accesstoken",
+    "refreshtoken",
+    "authtoken",
+    "bearertoken",
+    "clientsecret",
+    "secret",
+    "secretkey",
+    "privatekey",
+    "authorization",
+    "authorizationheader",
+    "credential",
+    "credentials",
+}
+SENSITIVE_RESULT_FIELD_MARKERS = (
+    "apikey",
+    "accesskey",
+    "password",
+    "passwd",
+    "passphrase",
+    "token",
+    "accesstoken",
+    "refreshtoken",
+    "authtoken",
+    "bearertoken",
+    "clientsecret",
+    "secret",
+    "secretkey",
+    "privatekey",
+    "authorization",
+    "credential",
+    "credentials",
+)
+SENSITIVE_RESULT_FIELD_QUALIFIERS = {
+    "bytes",
+    "content",
+    "contents",
+    "digest",
+    "hash",
+    "material",
+    "pem",
+    "data",
+    "raw",
+    "secret",
+    "string",
+    "value",
+    "header",
 }
 PRIVATE_KEY_BLOCK = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?"
@@ -89,13 +143,38 @@ def redact_sensitive_text(value: str) -> str:
     )
 
 
+def _is_sensitive_result_field(key: object) -> bool:
+    """Recognize credential-valued result keys without removing finding metadata."""
+    normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
+    if normalized in SENSITIVE_RESULT_FIELDS:
+        return True
+    return any(
+        normalized.endswith(marker)
+        or any(
+            normalized.endswith(marker + qualifier)
+            for qualifier in SENSITIVE_RESULT_FIELD_QUALIFIERS
+        )
+        for marker in SENSITIVE_RESULT_FIELD_MARKERS
+    )
+
+
+def _is_audit_result_section(key: object, value: object) -> bool:
+    """Keep known audit containers even when their names resemble secret fields."""
+    return (
+        str(key).casefold() in AUDITS
+        and isinstance(value, dict)
+        and "findings" in value
+    )
+
+
 def sanitize_result(value: Any) -> Any:
     """Remove secret-valued fields and scrub sensitive strings recursively."""
     if isinstance(value, dict):
         return {
             key: sanitize_result(item)
             for key, item in value.items()
-            if str(key).casefold() not in SENSITIVE_RESULT_FIELDS
+            if not _is_sensitive_result_field(key)
+            or _is_audit_result_section(key, item)
         }
     if isinstance(value, list):
         return [sanitize_result(item) for item in value]
